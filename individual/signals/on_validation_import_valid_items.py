@@ -8,6 +8,7 @@ from django.db.models import F, Q
 
 from core.models import User
 from individual.apps import IndividualConfig
+from individual.events import emit
 from individual.models import (
     IndividualDataSourceUpload,
     IndividualDataSource,
@@ -335,6 +336,8 @@ def on_task_complete_action(business_event, **kwargs):
             # Todo: this should be changed to system user
             data_upload.save(username=data_upload.user_updated.username)
         logger.error(f"Error while executing on_task_complete_action for {business_event}", exc_info=exc)
+    if upload_record:
+        emit("upload_finished", upload_id=upload_record.data_upload_id)
 
 
 def on_task_complete_import_validated(**kwargs):
@@ -389,6 +392,7 @@ def _complete_task_for_accepted(_task, accept, user):
         BaseGroupColumnAggregationClass.group_data_sources_into_entities(
             upload_record.data_upload.id, user, accept
         )
+    emit("upload_finished", user, upload_id=upload_record.data_upload_id)
 
 
 def _resolve_task_any(_task: Task, _user):

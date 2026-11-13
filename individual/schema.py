@@ -66,6 +66,8 @@ from individual.gql_queries import (
     PmtEnrollmentGQLType,
     PmtEnrollmentConnection,
     PmtAuditSummaryResultType,
+    PmtCutoffForTargetType,
+    PmtCutoffPaaPreviewType,
     PmtEnrollmentResultType,
     PmtRunProgressType,
     PmtGlobalFormulaGQLType,
@@ -250,6 +252,22 @@ class Query(ExportableQueryMixin, graphene.ObjectType):
         limit=graphene.Int(required=False),
         search_text=graphene.String(required=False),
         pmt_class=graphene.String(required=False),
+    )
+
+    pmt_cutoff_for_target = graphene.Field(
+        PmtCutoffForTargetType,
+        target=graphene.Int(required=True),
+        district_code=graphene.String(required=False),
+        region_code=graphene.String(required=False),
+    )
+
+    pmt_cutoff_paa_preview = graphene.Field(
+        PmtCutoffPaaPreviewType,
+        cutoff=graphene.Float(required=True),
+        district_code=graphene.String(required=False),
+        region_code=graphene.String(required=False),
+        offset=graphene.Int(required=False),
+        limit=graphene.Int(required=False),
     )
 
     pmt_audit_summary = graphene.Field(
@@ -903,6 +921,23 @@ class Query(ExportableQueryMixin, graphene.ObjectType):
             individual_schema_dict = json.loads(individual_schema)
             return GlobalSchemaType(schema=individual_schema_dict)
         return GlobalSchemaType(schema={})
+
+    def resolve_pmt_cutoff_for_target(self, info, target, district_code=None, region_code=None, **kwargs):
+        from individual.pmt_service import PmtService
+        Query._check_permissions(info.context.user, IndividualConfig.gql_pmt_rerun_perms)
+        result = PmtService(info.context.user).cutoff_for_target(
+            target, district_code=district_code, region_code=region_code)
+        return PmtCutoffForTargetType(**result)
+
+    def resolve_pmt_cutoff_paa_preview(self, info, cutoff, district_code=None, region_code=None,
+                                       offset=0, limit=None, **kwargs):
+        from individual.pmt_service import PmtService
+        Query._check_permissions(info.context.user, IndividualConfig.gql_pmt_rerun_perms)
+        rows = PmtService(info.context.user).paa_preview_for_cutoff(
+            cutoff, district_code=district_code, region_code=region_code)
+        offset = offset or 0
+        page = rows[offset:offset + limit] if limit else rows[offset:]
+        return PmtCutoffPaaPreviewType(items=page, total_count=len(rows))
 
     def resolve_pmt_audit_summary(self, info, district_code=None, region_code=None, offset=0, limit=10, **kwargs):
         from individual.pmt_service import PmtService

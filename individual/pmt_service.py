@@ -18,7 +18,8 @@ import time
 from datetime import datetime
 from django.core.exceptions import ValidationError
 from django.db import transaction, IntegrityError
-from django.db.models import Case, CharField, Count, F, IntegerField, Max, Prefetch, Q, Value, When
+from django.db.models import Case, CharField, Count, F, FloatField, IntegerField, Max, Prefetch, Q, Value, When
+from django.db.models.functions import Cast
 from django.db.models.fields.json import KeyTextTransform
 from django.utils import timezone
 
@@ -118,7 +119,15 @@ class PmtService(BaseService):
     def _location_and_descendant_ids(code):
         from location.models import Location
 
-        level = set(Location.objects.filter(code=code, validity_to__isnull=True).values_list("id", flat=True))
+        return PmtService._descendant_location_ids(
+            Location.objects.filter(code=code, validity_to__isnull=True).values_list("id", flat=True)
+        )
+
+    @staticmethod
+    def _descendant_location_ids(root_ids):
+        from location.models import Location
+
+        level = set(root_ids)
         ids = set(level)
         while level:
             level = set(
@@ -234,10 +243,9 @@ class PmtService(BaseService):
 
     def _base_groups_with_pmt(self, district_code=None, region_code=None):
         queryset = Group.get_queryset(
-            Group.objects.filter(
-                is_deleted=False,
-                json_ext__pmt_class_household__isnull=False,
-            ),
+            Group.objects.filter(is_deleted=False)
+            .annotate(pmt_class_text=KeyTextTransform("pmt_class_household", "json_ext"))
+            .filter(pmt_class_text__isnull=False),
             self.user,
         )
         return self._apply_location_filter(
@@ -304,7 +312,7 @@ class PmtService(BaseService):
             last_run = (PmtRunProgress.objects.filter(status=PmtRunProgress.Status.COMPLETED)
                         .order_by("-completed_at").values_list("completed_at", flat=True).first())
             cache_key = (
-                f"pmt_audit_summary:v2:{last_run.timestamp() if last_run else 0}:{user_id}:"
+                f"pmt_audit_summary:v4:{last_run.timestamp() if last_run else 0}:{user_id}:"
                 f"{district_code or ''}:{region_code or ''}:{offset}:{limit}"
             )
             cached = cache.get(cache_key)
@@ -323,34 +331,42 @@ class PmtService(BaseService):
                     poor_count=Count("id", filter=Q(json_ext__pmt_class_household="POOR")),
                     non_poor_count=Count("id", filter=Q(json_ext__pmt_class_household="NON_POOR")),
                 )
-                .order_by("-latest_update")
+                .order_by("-latest_update", "district_name")
             )
 
-            # (4) Cheaper total: count distinct district_ids straight off the
-            # filtered base queryset instead of wrapping the full grouped
-            # aggregate in a subquery COUNT(*).
-            total_count = base_queryset.values("district_id").distinct().count()
-            rows = list(summary_queryset[offset:offset + limit])
+            all_rows = list(summary_queryset)
+            total_count = len(all_rows)
+            rows = all_rows[offset:offset + limit]
             district_ids = [row["district_id"] for row in rows if row.get("district_id") is not None]
+            page_queryset = base_queryset.filter(
+                district_id__in=district_ids,
+                location_id__in=self._descendant_location_ids(district_ids),
+            )
 
             latest_cutoff_by_district = {}
+            previous_cutoff_by_district = {}
             if district_ids:
                 # (3) Postgres DISTINCT ON (district_id) returns one row per
                 # district (the most recently updated one), instead of every
                 # group in the page's districts.
                 cutoff_rows = (
-                    base_queryset
-                    .filter(district_id__in=district_ids)
+                    page_queryset
                     .exclude(json_ext__pmt_cutoff_used__isnull=True)
-                    .annotate(pmt_cutoff_text=KeyTextTransform("pmt_cutoff_used", "json_ext"))
+                    .annotate(
+                        pmt_cutoff_text=KeyTextTransform("pmt_cutoff_used", "json_ext"),
+                        pmt_previous_text=KeyTextTransform("pmt_cutoff_previous", "json_ext"),
+                    )
                     .order_by("district_id", "-date_updated")
                     .distinct("district_id")
-                    .values("district_id", "pmt_cutoff_text")
+                    .values("district_id", "pmt_cutoff_text", "pmt_previous_text")
                 )
 
                 for cutoff_row in cutoff_rows:
                     latest_cutoff_by_district[cutoff_row["district_id"]] = (
                         cutoff_row["pmt_cutoff_text"]
+                    )
+                    previous_cutoff_by_district[cutoff_row["district_id"]] = (
+                        _as_number(cutoff_row["pmt_previous_text"])
                     )
 
             last_run_by_district = {}
@@ -366,6 +382,18 @@ class PmtService(BaseService):
                 )
 
             formula_history = self._formula_cutoff_history()
+            current_by_district = {d: _as_number(c) for d, c in latest_cutoff_by_district.items()}
+            run_previous = self._previous_cutoff_from_runs(district_ids, current_by_district)
+            previous_by_district = {}
+            for row in rows:
+                previous = previous_cutoff_by_district.get(row.get("district_id"))
+                if previous is None:
+                    previous = run_previous.get(row.get("district_id"))
+                if previous is None:
+                    previous = self._formula_cutoff_at(row.get("latest_update"), formula_history)
+                previous_by_district[row["district_id"]] = previous
+            old_eligible_by_district = self._eligible_at_cutoffs(page_queryset, previous_by_district)
+
             districts_data = []
             for row in rows:
                 pmt_cutoff_used = _as_number(latest_cutoff_by_district.get(row.get("district_id")))
@@ -383,6 +411,8 @@ class PmtService(BaseService):
                     "pmt_date": pmt_date,
                     "poor_count": row.get("poor_count", 0) or 0,
                     "non_poor_count": row.get("non_poor_count", 0) or 0,
+                    "previous_cutoff": previous_by_district.get(row.get("district_id")),
+                    "old_eligible_count": old_eligible_by_district.get(row.get("district_id"), 0),
                 })
 
             result = {
@@ -408,6 +438,12 @@ class PmtService(BaseService):
             }
 
     @staticmethod
+    def _remember_previous_cutoff(json_ext, new_cutoff):
+        current = _as_number(json_ext.get("pmt_cutoff_used"))
+        if current is not None and current != float(new_cutoff):
+            json_ext["pmt_cutoff_previous"] = current
+
+    @staticmethod
     def _formula_cutoff_history():
         return [
             (history_date, _as_number((formula or {}).get("cutoff")))
@@ -427,6 +463,161 @@ class PmtService(BaseService):
                 break
             cutoff = version_cutoff
         return cutoff
+
+    @classmethod
+    def _with_numeric_score(cls, queryset):
+        return (
+            queryset
+            .annotate(score_text=KeyTextTransform("pmt_score_household", "json_ext"))
+            .annotate(score_num=Case(
+                When(score_text__regex=cls._NUMERIC_SCORE, then=Cast("score_text", FloatField())),
+                default=Value(None), output_field=FloatField(),
+            ))
+        )
+
+    def cutoff_for_target(self, target, district_code=None, region_code=None):
+        target = int(target or 0)
+        if target <= 0:
+            return {"error": "Enter a number of households greater than 0"}
+        households = self._apply_location_filter(
+            Group.get_queryset(Group.objects.filter(is_deleted=False), self.user),
+            district_code=district_code, region_code=region_code,
+        )
+        scored = self._with_numeric_score(households)
+        totals = scored.aggregate(
+            households=Count("id"),
+            scored=Count("id", filter=Q(score_num__isnull=False)),
+            current=Count("id", filter=Q(json_ext__pmt_class_household="POOR")),
+            max_score=Max("score_num"),
+        )
+        result = {
+            "target": target,
+            "scored_households": totals["scored"],
+            "unscored_households": totals["households"] - totals["scored"],
+            "current_eligible": totals["current"],
+            "target_reachable": target <= totals["scored"],
+        }
+        if not totals["scored"]:
+            return {**result, "error": "No household in this scope has a PMT score"}
+
+        ranked = scored.filter(score_num__isnull=False).order_by("score_num")
+        if target >= totals["scored"]:
+            cutoff = totals["max_score"]
+        else:
+            cutoff = ranked.values_list("score_num", flat=True)[target - 1]
+        around = ranked.aggregate(
+            at_cutoff=Count("id", filter=Q(score_num__lte=cutoff)),
+            below=Count("id", filter=Q(score_num__lt=cutoff)),
+            lower_cutoff=Max("score_num", filter=Q(score_num__lt=cutoff)),
+        )
+        return {
+            **result,
+            "cutoff": cutoff,
+            "eligible_at_cutoff": around["at_cutoff"],
+            "lower_cutoff": around["lower_cutoff"],
+            "eligible_at_lower_cutoff": around["below"] if around["lower_cutoff"] is not None else None,
+        }
+
+    def paa_preview_for_cutoff(self, cutoff, district_code=None, region_code=None):
+        from django.core.cache import cache
+        from individual.models import PmtRunProgress
+
+        cutoff = float(cutoff)
+        last_run = (PmtRunProgress.objects.filter(status=PmtRunProgress.Status.COMPLETED)
+                    .order_by("-completed_at").values_list("completed_at", flat=True).first())
+        cache_key = (f"pmt_paa_preview:v1:{last_run.timestamp() if last_run else 0}:"
+                     f"{getattr(self.user, 'id', None)}:{cutoff}:{district_code or ''}:{region_code or ''}")
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        base = self._annotate_district_fields(
+            self._base_groups_with_pmt(district_code=district_code, region_code=region_code)
+        ).exclude(district_id__isnull=True)
+        rows = list(
+            self._with_numeric_score(base)
+            .order_by()
+            .values("district_id", "district_code", "district_name")
+            .annotate(
+                latest_update=Max("date_updated"),
+                previous_eligible=Count("id", filter=Q(pmt_class_text="POOR")),
+                new_eligible=Count("id", filter=Q(score_num__lte=cutoff)),
+            )
+        )
+        current = {
+            r["district_id"]: _as_number(r["cutoff_text"])
+            for r in base.exclude(json_ext__pmt_cutoff_used__isnull=True)
+            .annotate(cutoff_text=KeyTextTransform("pmt_cutoff_used", "json_ext"))
+            .order_by("district_id", "-date_updated").distinct("district_id")
+            .values("district_id", "cutoff_text")
+        }
+        formula_history = self._formula_cutoff_history()
+        result = sorted(
+            (
+                {
+                    "district_code": r["district_code"],
+                    "district_name": r["district_name"],
+                    "previous_cutoff": (current.get(r["district_id"])
+                                        if current.get(r["district_id"]) is not None
+                                        else self._formula_cutoff_at(r["latest_update"], formula_history)),
+                    "previous_eligible": r["previous_eligible"],
+                    "new_cutoff": cutoff,
+                    "new_eligible": r["new_eligible"],
+                }
+                for r in rows
+            ),
+            key=lambda r: (r["district_name"] or "", r["district_code"] or ""),
+        )
+        cache.set(cache_key, result, 60)
+        return result
+
+    @staticmethod
+    def _previous_cutoff_from_runs(district_ids, current_by_district):
+        from location.models import Location
+        from individual.models import PmtRunProgress
+
+        scopes = {
+            d_id: (code, region_code)
+            for d_id, code, region_code in Location.objects
+            .filter(id__in=district_ids).values_list("id", "code", "parent__code")
+        }
+        codes = {c for pair in scopes.values() for c in pair if c} | {""}
+        runs = list(
+            PmtRunProgress.objects
+            .filter(status=PmtRunProgress.Status.COMPLETED, district_code__in=codes,
+                    previous_cutoff__isnull=False, pmt_cutoff__isnull=False)
+            .order_by("-completed_at")
+            .values_list("district_code", "pmt_cutoff", "previous_cutoff")
+        )
+        result = {}
+        for d_id, (code, region_code) in scopes.items():
+            covering = [r for r in runs if r[0] in (code, region_code, "")]
+            if not covering or (current_by_district.get(d_id) is not None
+                                and abs(covering[0][1] - current_by_district[d_id]) > 1e-9):
+                continue
+            for _code, cutoff, previous in covering:
+                if abs(cutoff - previous) > 1e-9:
+                    result[d_id] = previous
+                    break
+        return result
+
+    def _eligible_at_cutoffs(self, queryset, cutoff_by_district):
+        cutoffs = {d: c for d, c in cutoff_by_district.items() if d is not None and c is not None}
+        if not cutoffs:
+            return {}
+        rows = (
+            self._with_numeric_score(queryset)
+            .annotate(
+                threshold=Case(
+                    *[When(district_id=d, then=Value(c)) for d, c in cutoffs.items()],
+                    default=Value(None), output_field=FloatField(),
+                ),
+            )
+            .order_by()
+            .values("district_id")
+            .annotate(eligible=Count("id", filter=Q(score_num__lte=F("threshold"))))
+        )
+        return {r["district_id"]: r["eligible"] for r in rows}
 
     def district_snapshot(self, district_code=None, region_code=None):
         queryset = self._base_groups_with_pmt(district_code=district_code, region_code=region_code)
@@ -644,6 +835,7 @@ class PmtService(BaseService):
                         group.json_ext["pmt_class_household"] = new_pmt_class
 
                     # Store the cutoff actually used for this rerun (so audit summary can display it)
+                    self._remember_previous_cutoff(group.json_ext, pmt_cutoff)
                     group.json_ext["pmt_cutoff_used"] = float(pmt_cutoff)
                     self._annotate_pmt_audit_metadata(
                         group.json_ext,
@@ -874,6 +1066,7 @@ class PmtService(BaseService):
                     group.json_ext["pmt_score_household"] = existing_pmt_score
                     if new_pmt_class:
                         group.json_ext["pmt_class_household"] = new_pmt_class
+                    self._remember_previous_cutoff(group.json_ext, pmt_cutoff)
                     group.json_ext["pmt_cutoff_used"] = float(pmt_cutoff)
                     self._annotate_pmt_audit_metadata(
                         group.json_ext,
@@ -1026,11 +1219,15 @@ class PmtService(BaseService):
                     f"""UPDATE individual_group SET
                           "Json_ext" = "Json_ext" || %s::jsonb || jsonb_build_object(
                               'pmt_score_household', {score},
-                              'pmt_class_household', CASE WHEN {score} <= %s THEN 'POOR' ELSE 'NON_POOR' END),
+                              'pmt_class_household', CASE WHEN {score} <= %s THEN 'POOR' ELSE 'NON_POOR' END,
+                              'pmt_cutoff_previous', CASE
+                                  WHEN "Json_ext"->'pmt_cutoff_used' IS DISTINCT FROM to_jsonb(%s::float8)
+                                  THEN "Json_ext"->'pmt_cutoff_used'
+                                  ELSE "Json_ext"->'pmt_cutoff_previous' END),
                           "DateUpdated" = %s, "UserUpdatedUUID" = %s
                         WHERE "UUID" = ANY(%s::uuid[])
                           AND "Json_ext"->>'pmt_score_household' ~ %s""",
-                    [json.dumps(stamp), pmt_cutoff, now, user_id, chunk, self._NUMERIC_SCORE],
+                    [json.dumps(stamp), pmt_cutoff, pmt_cutoff, now, user_id, chunk, self._NUMERIC_SCORE],
                 )
                 updated_groups += cursor.rowcount
                 cursor.execute(

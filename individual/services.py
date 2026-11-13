@@ -26,6 +26,7 @@ from django.apps import apps
 from django.utils.translation import gettext as _
 from django.db.models import Q, OuterRef, Subquery, Count
 from individual.apps import IndividualConfig
+from individual.events import emit
 from individual.relationship_roles import role_for_relationship
 from individual.models import (
     Individual,
@@ -1298,6 +1299,7 @@ class IndividualImportService:
             workflow, upload, group_aggregation_column
         )
         self._trigger_workflow(workflow, upload)
+        emit("upload_finished", self.user, upload_id=upload.id)
         return {"success": True, "data": {"upload_uuid": upload.uuid}}
 
     @transaction.atomic

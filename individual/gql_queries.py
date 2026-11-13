@@ -799,6 +799,35 @@ class PmtDistrictSummaryType(graphene.ObjectType):
     pmt_date = graphene.DateTime()
     poor_count = graphene.Int()
     non_poor_count = graphene.Int()
+    previous_cutoff = graphene.Float(description="Cutoff before the PAA's last change")
+    old_eligible_count = graphene.Int(description="Households eligible at previous_cutoff")
+
+
+class PmtCutoffForTargetType(graphene.ObjectType):
+    target = graphene.Int()
+    cutoff = graphene.Float()
+    eligible_at_cutoff = graphene.Int()
+    lower_cutoff = graphene.Float()
+    eligible_at_lower_cutoff = graphene.Int()
+    current_eligible = graphene.Int()
+    scored_households = graphene.Int()
+    unscored_households = graphene.Int()
+    target_reachable = graphene.Boolean()
+    error = graphene.String()
+
+
+class PmtCutoffPaaPreviewRowType(graphene.ObjectType):
+    district_code = graphene.String()
+    district_name = graphene.String()
+    previous_cutoff = graphene.Float()
+    previous_eligible = graphene.Int()
+    new_cutoff = graphene.Float()
+    new_eligible = graphene.Int()
+
+
+class PmtCutoffPaaPreviewType(graphene.ObjectType):
+    items = graphene.List(PmtCutoffPaaPreviewRowType)
+    total_count = graphene.Int()
 
 
 class PmtAuditSummaryResultType(graphene.ObjectType):

@@ -705,13 +705,17 @@ class RerunPmtMutation(OpenIMISMutation):
 
             # Dispatch async Celery task — returns immediately, no timeout
             from individual.tasks import rerun_pmt_task
-            rerun_pmt_task.delay(
+            not_started = _dispatch_pmt_task(
+                rerun_pmt_task,
                 district_code=district_code,
                 region_code=region_code,
                 pmt_cutoff=float(pmt_cutoff),
                 user_id=str(user.id),
                 mutation_id=mutation_id,
             )
+            if not_started:
+                return cls(ok=False, errors=[not_started], updated_individuals=0, updated_groups=0,
+                           mutation_id=None, district_code=district_code)
 
             logger.info(
                 f"RerunPmtMutation: dispatched async task "
@@ -750,6 +754,16 @@ class RerunPmtMutation(OpenIMISMutation):
                 mutation_id=mutation_id,
                 district_code=district_code,
             )
+
+
+def _dispatch_pmt_task(task, **kwargs):
+    from kombu.exceptions import OperationalError
+    try:
+        task.apply_async(kwargs=kwargs, retry=False)
+        return None
+    except OperationalError as e:
+        logger.error("PMT run not queued, the task broker is unreachable: %s", e)
+        return "The background worker could not be reached, so the run was not started. Please try again later."
 
 
 class AdjustPmtCutoffInputType(OpenIMISMutation.Input):
@@ -794,13 +808,17 @@ class AdjustPmtCutoffMutation(OpenIMISMutation):
             mutation_id = str(uuid.uuid4())
 
             from individual.tasks import adjust_pmt_cutoff_task
-            adjust_pmt_cutoff_task.delay(
+            not_started = _dispatch_pmt_task(
+                adjust_pmt_cutoff_task,
                 district_code=district_code,
                 region_code=region_code,
                 pmt_cutoff=float(pmt_cutoff),
                 user_id=str(user.id),
                 mutation_id=mutation_id,
             )
+            if not_started:
+                return cls(ok=False, errors=[not_started], updated_individuals=0, updated_groups=0,
+                           mutation_id=None, district_code=district_code)
 
             logger.info(
                 f"AdjustPmtCutoffMutation: dispatched async task "

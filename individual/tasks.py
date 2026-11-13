@@ -2,6 +2,8 @@ from __future__ import absolute_import, unicode_literals
 import logging
 from celery import shared_task
 
+from individual.events import emit
+
 logger = logging.getLogger(__name__)
 
 
@@ -90,6 +92,7 @@ def rerun_pmt_task(self, district_code, region_code, pmt_cutoff, user_id, mutati
         except PmtRunProgress.DoesNotExist:
             pass
 
+        emit("pmt_run_finished", mutation_id=mutation_id)
         return result
 
     except Exception as e:
@@ -105,6 +108,7 @@ def rerun_pmt_task(self, district_code, region_code, pmt_cutoff, user_id, mutati
             )
         except Exception:
             pass
+        emit("pmt_run_finished", mutation_id=mutation_id)
 
         raise
 
@@ -168,6 +172,7 @@ def adjust_pmt_cutoff_task(self, district_code, region_code, pmt_cutoff, user_id
         except PmtRunProgress.DoesNotExist:
             pass
 
+        emit("pmt_run_finished", mutation_id=mutation_id)
         return result
 
     except Exception as e:
@@ -182,5 +187,6 @@ def adjust_pmt_cutoff_task(self, district_code, region_code, pmt_cutoff, user_id
             )
         except Exception:
             pass
+        emit("pmt_run_finished", mutation_id=mutation_id)
 
         raise
