@@ -89,3 +89,37 @@ class PctDistrictEnrolmentTest(TestCase):
             result = service.raise_for_upload("upload-id")
         self.assertEqual(result, {"995": {"code": "995"}, "994": {"code": "994"}})
         self.assertEqual(raised.call_count, 2)
+
+    def test_first_task_reports_households_added(self, _):
+        households = [self._household(f"PCTA-{i}") for i in range(2)]
+        with patch(CANDIDATES, return_value=self._groups(households)):
+            result = PctEnrolmentService(self.user).raise_for_district("993")
+        self.assertEqual(result["added"], 2)
+
+
+@patch("individual.pct_enrolment.pct_programme_exists", return_value=True)
+class PmtRunRaisesEnrolmentTaskTest(TestCase):
+    """A PMT rerun or cutoff change sends POOR households to the enrolment task; it never activates them."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.user = LogInHelper().get_or_create_user_api(username="pmtruntask")
+
+    def test_cutoff_adjustment_raises_task_and_enrols_nobody(self, _):
+        from social_protection.models import GroupBeneficiary
+        from individual.pmt_service import PmtService
+
+        group = Group(code="PMTT-1", json_ext={"pmt_class_household": "POOR", "pmt_score_household": 10.2})
+        group.save(user=self.user)
+        head = Individual(first_name="H", last_name="PMTT-1", dob="1980-01-01", json_ext={})
+        head.save(user=self.user)
+        GroupIndividual(group=group, individual=head, role=GroupIndividual.Role.HEAD).save(user=self.user)
+
+        with patch(CANDIDATES, return_value=Group.objects.filter(id=group.id)):
+            queued = PmtService(self.user)._raise_pct_enrolment_tasks(district_code="992")
+
+        self.assertEqual(queued, 1)
+        self.assertFalse(GroupBeneficiary.objects.filter(group=group).exists())
+        task = Task.objects.get(business_event="individual.pct_enrolment", json_ext__district_code="992")
+        self.assertIn(task.status, [Task.Status.RECEIVED, Task.Status.ACCEPTED])

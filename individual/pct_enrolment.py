@@ -131,8 +131,8 @@ class PctEnrolmentService:
             upload.save(user=self.user)
             self._stage(upload.id, heads, code)
             if not IndividualConfig.enable_maker_checker_for_pct_enrolment:
-                return self.enrol_upload(upload.id)
-            return self._create_task(upload.id, len(heads), district_code=code)
+                return {**self.enrol_upload(upload.id), "added": len(heads)}
+            return {**self._create_task(upload.id, len(heads), district_code=code), "added": len(heads)}
 
     def _stage(self, upload_id, heads, district_code):
         IndividualDataSource.objects.bulk_create([

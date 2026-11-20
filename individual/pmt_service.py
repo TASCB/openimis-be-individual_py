@@ -876,44 +876,23 @@ class PmtService(BaseService):
                     # Break here to avoid cascading failures
                     break
 
-            # Auto-enrollment workflow: Create PmtEnrollment records for POOR households
             if updated_groups_count > 0:
-                logger.info(f"Triggering auto-enrollment for {updated_groups_count} groups")
-
-                # Update progress status to ENROLLING
                 if progress:
                     progress.status = PmtRunProgress.Status.ENROLLING
                     progress.save()
 
                 try:
-                    enrollments_count = self._auto_enroll_poor_households(
-                        district_code=district_code,
-                        pmt_cutoff=pmt_cutoff,
-                        progress=progress
-                    )
-
-                    pct_sync_result = None
-                    if IndividualConfig.pct_auto_enroll_on_rerun:
-                        pct_sync_result = PctAutoEnrollmentService(self.user).sync_pending_poor_households(
-                            district_code=district_code,
-                            region_code=region_code,
-                        )
-                        logger.info("PCT downstream enrollment sync result: %s", pct_sync_result)
-
-                    logger.info("Auto-enrollment workflow completed successfully")
-
-                    # Update progress with enrollment count
+                    queued = self._raise_pct_enrolment_tasks(district_code=district_code)
                     if progress:
-                        progress.enrollments_created = enrollments_count
-                        progress.poor_groups_found = enrollments_count
+                        progress.enrollments_created = queued
+                        progress.poor_groups_found = queued
                         progress.status = PmtRunProgress.Status.COMPLETED
                         progress.completed_at = timezone.now()
                         progress.save()
 
                 except Exception as e:
-                    logger.error(f"Auto-enrollment workflow failed: {str(e)}", exc_info=True)
-                    # Don't fail the whole mutation if auto-enrollment fails
-                    errors.append(f"Auto-enrollment warning: {str(e)}")
+                    logger.error(f"PCT enrolment task after PMT rerun failed: {str(e)}", exc_info=True)
+                    errors.append(f"PCT enrolment task warning: {str(e)}")
 
                     # Mark as completed with error
                     if progress:
@@ -1106,43 +1085,24 @@ class PmtService(BaseService):
                     break
 
             if updated_groups_count > 0:
-                logger.info(f"Triggering auto-enrollment after cutoff adjustment for {updated_groups_count} groups")
-
                 if progress:
                     from individual.models import PmtRunProgress
                     progress.status = PmtRunProgress.Status.ENROLLING
                     progress.save()
 
                 try:
-                    enrollments_count = self._auto_enroll_poor_households(
-                        district_code=district_code,
-                        pmt_cutoff=pmt_cutoff,
-                        progress=progress,
-                        region_code=region_code,
-                    )
-
-                    pct_sync_result = None
-                    if IndividualConfig.pct_auto_enroll_on_rerun:
-                        pct_sync_result = PctAutoEnrollmentService(self.user).sync_pending_poor_households(
-                            district_code=district_code,
-                            region_code=region_code,
-                        )
-                        logger.info(
-                            "PCT downstream enrollment sync after cutoff adjustment: %s",
-                            pct_sync_result
-                        )
-
+                    queued = self._raise_pct_enrolment_tasks(district_code=district_code, region_code=region_code)
                     if progress:
                         from individual.models import PmtRunProgress
-                        progress.enrollments_created = enrollments_count
-                        progress.poor_groups_found = enrollments_count
+                        progress.enrollments_created = queued
+                        progress.poor_groups_found = queued
                         progress.status = PmtRunProgress.Status.COMPLETED
                         progress.completed_at = timezone.now()
                         progress.save()
 
                 except Exception as e:
-                    logger.error(f"Cutoff adjustment auto-enrollment failed: {str(e)}", exc_info=True)
-                    errors.append(f"Auto-enrollment warning: {str(e)}")
+                    logger.error(f"PCT enrolment task after cutoff adjustment failed: {str(e)}", exc_info=True)
+                    errors.append(f"PCT enrolment task warning: {str(e)}")
                     if progress:
                         from individual.models import PmtRunProgress
                         progress.status = PmtRunProgress.Status.COMPLETED
@@ -1251,27 +1211,22 @@ class PmtService(BaseService):
         skipped = len(group_ids) - updated_groups
         errors = [f"{skipped} households have a non-numeric stored PMT score and were skipped"] if skipped else []
 
-        enrollments_count = 0
-        pct_sync_result = None
+        queued = 0
         if updated_groups:
             if mutation_id:
                 PmtRunProgress.objects.filter(mutation_id=mutation_id).update(
                     total_individuals=updated_individuals, status=PmtRunProgress.Status.ENROLLING)
             try:
-                with transaction.atomic():
-                    enrollments_count = self._auto_enroll_poor_households(district_code=None, pmt_cutoff=pmt_cutoff)
-                if IndividualConfig.pct_auto_enroll_on_rerun:
-                    pct_sync_result = PctAutoEnrollmentService(self.user).sync_pending_poor_households()
-                    logger.info("PCT sync after whole-database cutoff adjustment: %s", pct_sync_result)
+                queued = self._raise_pct_enrolment_tasks()
             except Exception as e:
-                logger.error("Whole-database cutoff adjustment auto-enrollment failed: %s", e, exc_info=True)
-                errors.append(f"Auto-enrollment warning: {e}")
+                logger.error("PCT enrolment tasks after whole-database cutoff adjustment failed: %s", e, exc_info=True)
+                errors.append(f"PCT enrolment task warning: {e}")
 
         if mutation_id:
             PmtRunProgress.objects.filter(mutation_id=mutation_id).update(
                 total_individuals=updated_individuals,
-                enrollments_created=enrollments_count,
-                poor_groups_found=enrollments_count,
+                enrollments_created=queued,
+                poor_groups_found=queued,
                 status=PmtRunProgress.Status.COMPLETED,
                 completed_at=timezone.now(),
                 errors=errors,
@@ -1285,8 +1240,7 @@ class PmtService(BaseService):
             "errors": errors,
             "updated_individuals": updated_individuals,
             "updated_groups": updated_groups,
-            "enrollments_created": enrollments_count,
-            "pct_sync": pct_sync_result,
+            "enrolment_households_queued": queued,
             "district_code": None,
         }
 
@@ -1333,87 +1287,33 @@ class PmtService(BaseService):
         if district_code:
             json_ext["pmt_last_district_code"] = str(district_code)
 
-    def _auto_enroll_poor_households(self, district_code, pmt_cutoff, progress=None, region_code=None):
-        """
-        Auto-enrollment workflow after PMT rerun.
-        Creates PmtEnrollment records for all POOR households in the district.
+    def _raise_pct_enrolment_tasks(self, district_code=None, region_code=None):
+        """Raise the district PCT enrolment task for newly POOR households; returns the households sent."""
+        from individual.gql_queries import pct_enrolled_q
+        from individual.pct_enrolment import PctEnrolmentService, district_codes
 
-        Args:
-            district_code: District code
-            pmt_cutoff: PMT cutoff threshold used for classification
-            progress: Optional PmtRunProgress object to update with enrollment count
-
-        Returns:
-            int: Number of enrollments created
-        """
-        try:
-            logger.info(f"Starting auto-enrollment workflow for district {district_code}")
-
-            # Find all groups with POOR classification (including child locations)
-            poor_groups = self._apply_location_filter(
-                filter_by_pmt_class(
-                    Group.objects.filter(is_deleted=False), "POOR"
-                ).exclude(non_consented_household_q()),
-                district_code=district_code,
+        if not IndividualConfig.pct_auto_enroll_on_rerun:
+            return 0
+        if district_code:
+            codes = [district_code]
+        else:
+            candidates = self._apply_location_filter(
+                filter_by_pmt_class(Group.objects.filter(is_deleted=False), "POOR")
+                .exclude(non_consented_household_q())
+                .exclude(pct_enrolled_q()),
                 region_code=region_code,
             )
+            codes = district_codes(candidates)
 
-            poor_groups_list = list(poor_groups)
-            logger.info(f"Found {len(poor_groups_list)} POOR groups in district {district_code}")
-
-            existing_enrollment_group_ids = set(
-                PmtEnrollment.objects.filter(
-                    group_id__in=[group.id for group in poor_groups_list],
-                    is_deleted=False,
-                    status__in=[PmtEnrollment.Status.PENDING, PmtEnrollment.Status.ENROLLED],
-                ).values_list("group_id", flat=True)
-            )
-
-            enrolled_count = 0
-            for group in poor_groups_list:
-                try:
-                    if group.id in existing_enrollment_group_ids:
-                        logger.debug(f"Group {group.code} already has active enrollment record")
-                        continue
-
-                    # Get PMT data
-                    pmt_score = group.json_ext.get("pmt_score_household")
-                    pmt_class = group.json_ext.get("pmt_class_household", "POOR")
-
-                    if not pmt_score:
-                        logger.warning(f"Missing PMT score for group {group.code}, skipping")
-                        continue
-
-                    # Create enrollment record
-                    enrollment = PmtEnrollment(
-                        group=group,
-                        pmt_class=pmt_class,
-                        pmt_score=pmt_score,
-                        status=PmtEnrollment.Status.PENDING,
-                        enrollment_date=timezone.now(),
-                        json_ext={
-                            "trigger": "auto_enrollment_after_rerun",
-                            "cutoff_used": pmt_cutoff,
-                            "created_by": str(self.user.id) if self.user else None,
-                        }
-                    )
-                    enrollment.save(user=self.user)
-                    enrolled_count += 1
-                    logger.debug(f"Created enrollment for group {group.code}")
-
-                except Exception as e:
-                    logger.error(
-                        f"Error auto-enrolling group {group.code}: {str(e)}",
-                        exc_info=True
-                    )
-                    continue
-
-            logger.info(f"Auto-enrollment completed: {enrolled_count} households enrolled")
-            return enrolled_count
-
-        except Exception as e:
-            logger.error(f"Error in auto-enrollment workflow: {str(e)}", exc_info=True)
-            raise  # Re-raise so caller knows about the error
+        service = PctEnrolmentService(self.user)
+        queued = 0
+        for code in codes:
+            result = service.raise_for_district(code) or {}
+            if result.get("success") is False:
+                raise ValueError(result.get("detail") or f"PCT enrolment task for district {code} was not raised")
+            queued += result.get("added", 0)
+        logger.info("PCT enrolment tasks after PMT run: %s household(s) in %s district(s)", queued, len(codes))
+        return queued
 
 
 class PctAutoEnrollmentService(BaseService):

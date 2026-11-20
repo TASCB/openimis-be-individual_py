@@ -509,9 +509,9 @@ class PmtRunProgress(models.Model):
         elif self.status == self.Status.CALCULATING:
             return f"Processing households: {self.percentage_complete}% ({self.processed_groups}/{self.total_groups})"
         elif self.status == self.Status.ENROLLING:
-            return f"Enrolling poor households: {self.enrollments_created} created"
+            return f"Sending POOR households to PCT enrolment approval: {self.enrollments_created}"
         elif self.status == self.Status.COMPLETED:
-            return f"Completed: {self.enrollments_created} households enrolled"
+            return f"Completed: {self.enrollments_created} households sent to PCT enrolment approval"
         elif self.status == self.Status.FAILED:
             return f"Failed: {', '.join(self.errors[:2])}"  # Show first 2 errors
         return "Processing..."
