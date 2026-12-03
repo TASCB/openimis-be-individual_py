@@ -1,3 +1,4 @@
+import json
 import os
 from unittest.mock import patch, MagicMock
 from rest_framework.test import APITestCase
@@ -5,6 +6,7 @@ from rest_framework import status
 from django.urls import reverse
 from core.test_helpers import create_test_interactive_user
 from core.models import ModuleConfiguration
+from individual.apps import IndividualConfig
 
 
 class TestView(APITestCase):
@@ -42,7 +44,7 @@ class TestView(APITestCase):
 
     def test_download_template_file_on_individual_schema_update(self):
         # First set the individual config to be empty
-        config = ModuleConfiguration.objects.filter(module='individual', layer='be')
+        config = ModuleConfiguration.objects.filter(module='individual', layer='be').first()
         if not config:
             config = ModuleConfiguration(module='individual', layer='be', config='{}')
         else:
@@ -51,7 +53,8 @@ class TestView(APITestCase):
 
         # Then update individual config to with the fixture config
         with open(self.test_config_path, 'rb') as test_file:
-            config.config = test_file.read()
+            fixture = json.loads(test_file.read())
+        config.config = json.dumps({**fixture, 'individual_template_fields': []})
         config.save()
 
         self.client.force_authenticate(user=self.admin_user)
@@ -66,6 +69,14 @@ class TestView(APITestCase):
                 expected_column in content,
                 f'Expect csv template header to contain {expected_column}, but got {content}'
             )
+
+    def test_download_template_file_has_only_the_template_fields(self):
+        with patch.object(IndividualConfig, 'individual_template_fields', ['group_code', 'individual_role', 'id']):
+            self.client.force_authenticate(user=self.admin_user)
+            response = self.client.get(reverse('download_template_file'))
+        header = b"".join(response.streaming_content).decode('utf-8').strip()
+        self.assertEqual(
+            header, 'first_name,last_name,dob,location_name,location_code,id,group_code,individual_role')
 
     @patch('individual.views.WorkflowService')
     @patch('individual.views.IndividualImportService')

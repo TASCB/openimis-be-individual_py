@@ -55,7 +55,6 @@ def is_valid_file(import_file):
 
 # Function to retrieve global schema fields from IndividualConfig
 def get_global_schema_fields():
-    # Load individual schema as a dictionary
     schema = json.loads(IndividualConfig.individual_schema)
     # Extract property keys and add additional fields specific to individuals
     schema_properties = set(schema.get('properties', {}).keys())
@@ -69,8 +68,8 @@ def download_template_file(request):
     try:
         # Base fields and extra fields required in the template
         base_fields = IndividualConfig.individual_base_fields
-        extra_fields = get_global_schema_fields()
-        all_fields = base_fields + extra_fields
+        extra_fields = IndividualConfig.individual_template_fields or get_global_schema_fields()
+        all_fields = base_fields + [f for f in extra_fields if f not in base_fields]
 
         # Create an empty DataFrame with the required fields
         template_df = pd.DataFrame(columns=all_fields)

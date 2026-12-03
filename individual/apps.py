@@ -60,7 +60,11 @@ DEFAULT_CONFIG = {
     ],
     "individual_base_fields": [
         'first_name', 'last_name', 'dob', 'location_name', 'location_code', 'id'
-    ]
+    ],
+    # empty = every schema field
+    "individual_template_fields": [
+        'group_code', 'individual_role', 'recipient_info', 'sex', 'external_id'
+    ],
 }
 
 
@@ -119,6 +123,7 @@ class IndividualConfig(AppConfig):
     individual_mask_fields = None
     individual_masking_enabled = None
     individual_base_fields = None
+    individual_template_fields = None
 
     def ready(self):
         from core.models import ModuleConfiguration
