@@ -13,6 +13,7 @@ from individual.apps import IndividualConfig
 from individual.models import Individual, Group, GroupIndividual, PmtGlobalFormula
 from individual.services import IndividualService, GroupService, GroupIndividualService, \
     CreateGroupAndMoveIndividualService, CreateDeduplicationIndividualReviewTasksService
+from individual.targeting_forms import TargetingFormService
 from location.models import Location, LocationManager
 
 logger = logging.getLogger(__name__)
@@ -1227,3 +1228,24 @@ class UpdatePmtGlobalFormulaMutation(BaseMutation):
 
     class Input(UpdatePmtGlobalFormulaInputType):
         pass
+
+
+class DeleteTargetingFormMutation(BaseMutation):
+    _mutation_class = "DeleteTargetingFormMutation"
+    _mutation_module = "individual"
+
+    class Input(OpenIMISMutation.Input):
+        id = graphene.UUID(required=True)
+        reason = graphene.String(required=True)
+
+    @classmethod
+    def _validate_mutation(cls, user, **data):
+        if not user.id or not (
+            user.has_perms(IndividualConfig.gql_targeting_form_delete_perms)
+            or user.has_perms(IndividualConfig.gql_targeting_form_upload_perms)
+        ):
+            raise PermissionDenied(_("unauthorized"))
+
+    @classmethod
+    def _mutate(cls, user, **data):
+        TargetingFormService(user).delete(data['id'], data['reason'])

@@ -8,7 +8,7 @@ from django.dispatch import receiver
 from django.utils.translation import gettext_lazy as _
 
 import core
-from core.models import HistoryModel
+from core.models import HistoryModel, User
 from graphql import ResolveInfo
 from location.models import Location, LocationManager
 
@@ -611,3 +611,47 @@ class PmtGlobalFormula(HistoryModel):
         if not user.is_imis_admin:
             return queryset.filter(id=-1)
         return queryset
+
+
+class TargetingForm(HistoryModel):
+    USE_CACHE = False
+
+    location = models.ForeignKey(Location, models.DO_NOTHING, related_name='targeting_forms')
+    form_type = models.CharField(max_length=10)
+    file = models.FileField(upload_to='individual/targeting_forms/%Y/%m/')
+    file_name = models.CharField(max_length=255)
+    size = models.IntegerField()
+    note = models.TextField(blank=True, default='')
+    removal_reason = models.TextField(blank=True, default='')
+
+    class Meta:
+        managed = True
+        constraints = [
+            models.UniqueConstraint(
+                fields=['location', 'form_type'],
+                condition=models.Q(is_deleted=False),
+                name='individual_targeting_form_current',
+            ),
+        ]
+
+    @classmethod
+    def get_queryset(cls, queryset, user):
+        if queryset is None:
+            queryset = cls.objects.all()
+
+        if not settings.ROW_SECURITY:
+            return queryset
+
+        if user.is_anonymous:
+            return queryset.filter(id=None)
+
+        if not user.is_imis_admin:
+            return queryset.filter(LocationManager().build_user_location_filter_query(user._u))
+        return queryset
+
+
+class TargetingFormOpening(models.Model):
+    form = models.ForeignKey(TargetingForm, models.DO_NOTHING, related_name='+')
+    user = models.ForeignKey(User, models.DO_NOTHING, related_name='+')
+    opened_at = models.DateTimeField(auto_now_add=True)
+    downloaded = models.BooleanField(default=False)

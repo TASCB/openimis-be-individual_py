@@ -6,7 +6,7 @@ import os
 import numpy as np
 import pandas as pd
 from django.db.models import Q
-from django.http import StreamingHttpResponse
+from django.http import FileResponse, Http404, StreamingHttpResponse
 from django.utils.translation import gettext as _
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
@@ -15,8 +15,11 @@ from rest_framework.response import Response
 from core.utils import DefaultStorageFileHandler
 from core.views import check_user_rights
 from individual.apps import IndividualConfig
-from individual.models import IndividualDataSource
+from individual.models import IndividualDataSource, TargetingFormOpening
 from individual.services import IndividualImportService
+from individual.targeting_forms import (
+    TargetingFormError, TargetingFormExists, TargetingFormService, uploader_name, visible_targeting_forms,
+)
 
 from django.core.files.uploadedfile import InMemoryUploadedFile
 
@@ -242,3 +245,44 @@ def _resolve_import_individuals_args(request):
 
     # Return the resolved import file, workflow, and aggregation column
     return import_file, workflows[0], group_aggregation_column
+
+
+@api_view(["POST"])
+@permission_classes([check_user_rights(IndividualConfig.gql_targeting_form_upload_perms)])
+def upload_targeting_form(request):
+    try:
+        form = TargetingFormService(request.user).upload(
+            request.data.get('village'), request.data.get('form_type'), request.FILES.get('file'),
+            note=request.data.get('note') or '', replaces=request.data.get('replaces'),
+        )
+    except TargetingFormExists as exc:
+        return Response({
+            'success': False,
+            'error': str(exc),
+            'existing': {
+                'id': str(exc.form.id),
+                'uploaded_by': uploader_name(exc.form),
+                'date_created': exc.form.date_created.isoformat(),
+            },
+        }, status=status.HTTP_409_CONFLICT)
+    except TargetingFormError as exc:
+        return Response({'success': False, 'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response({'success': True, 'id': str(form.id)}, status=status.HTTP_201_CREATED)
+
+
+@api_view(["GET"])
+@permission_classes([check_user_rights(IndividualConfig.gql_targeting_form_search_perms)])
+def download_targeting_form(request, form_id):
+    form = visible_targeting_forms(request.user).filter(id=form_id).first()
+    if not form:
+        raise Http404
+    try:
+        content = form.file.open('rb')
+    except FileNotFoundError:
+        logger.error("Targeting form %s: the file is missing", form.id)
+        raise Http404
+    download = request.GET.get('download') == '1'
+    TargetingFormOpening.objects.create(form=form, user=request.user, downloaded=download)
+    response = FileResponse(content, as_attachment=download, filename=form.file_name, content_type='application/pdf')
+    response['X-Content-Type-Options'] = 'nosniff'
+    return response

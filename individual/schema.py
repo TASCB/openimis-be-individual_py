@@ -44,8 +44,10 @@ from individual.gql_mutations import (
     DisenrollPmtEnrollmentMutation,
     CreateDeduplicationIndividualReviewMutation,
     UpdatePmtGlobalFormulaMutation,
+    DeleteTargetingFormMutation,
 )
 from individual.gql_queries import (
+    TargetingFormGQLType,
     IndividualDeduplicationSummaryGQLType,
     IndividualGQLType,
     IndividualHistoryGQLType,
@@ -89,6 +91,7 @@ from individual.models import (
     PmtConfig,
     PmtEnrollment,
 )
+from individual.targeting_forms import visible_targeting_forms
 from location.apps import LocationConfig
 
 
@@ -309,6 +312,13 @@ class Query(ExportableQueryMixin, graphene.ObjectType):
         PmtGlobalFormulaHistoryGQLType,
         orderBy=graphene.List(of_type=graphene.String),
         applyDefaultValidityFilter=graphene.Boolean(),
+    )
+
+    targeting_form = OrderedDjangoFilterConnectionField(
+        TargetingFormGQLType,
+        orderBy=graphene.List(of_type=graphene.String),
+        parent_location=graphene.String(),
+        parent_location_level=graphene.Int(),
     )
 
     pmt_global_formula = graphene.Field(
@@ -792,6 +802,18 @@ class Query(ExportableQueryMixin, graphene.ObjectType):
 
         return gql_optimizer.query(query, info)
 
+    def resolve_targeting_form(self, info, **kwargs):
+        user = info.context.user
+        Query._check_permissions(user, IndividualConfig.gql_targeting_form_search_perms)
+        query = visible_targeting_forms(user).select_related(
+            "user_created__i_user", "location__parent__parent__parent",
+        )
+        parent_location = kwargs.get("parent_location")
+        parent_location_level = kwargs.get("parent_location_level")
+        if parent_location is not None and parent_location_level is not None:
+            query = query.filter(Query._get_location_filters(parent_location, parent_location_level))
+        return query
+
     def resolve_group_history(self, info, **kwargs):
         filters = append_validity_filter(**kwargs)
 
@@ -1141,6 +1163,8 @@ class Mutation(graphene.ObjectType):
     create_pmt_config = CreatePmtConfigMutation.Field()
     update_pmt_config = UpdatePmtConfigMutation.Field()
     delete_pmt_config = DeletePmtConfigMutation.Field()
+
+    delete_targeting_form = DeleteTargetingFormMutation.Field()
 
     create_pmt_enrollment = CreatePmtEnrollmentMutation.Field()
     update_pmt_enrollment = UpdatePmtEnrollmentMutation.Field()

@@ -12,7 +12,8 @@ from core.gql_queries import UserGQLType
 from individual.apps import IndividualConfig
 from individual.models import Individual, IndividualDataSource, Group, GroupIndividual, \
     IndividualDataSourceUpload, IndividualDataUploadRecords, GroupDataSource, PmtConfig, PmtEnrollment, PmtRunProgress, \
-    PmtGlobalFormula
+    PmtGlobalFormula, TargetingForm
+from individual.targeting_forms import can_delete, uploader_name
 
 
 def _have_permissions(user, permission):
@@ -891,3 +892,32 @@ class IndividualDeduplicationSummaryGQLType(graphene.ObjectType):
     rows = graphene.List(DeduplicationSummaryRowGQLType)
     total = graphene.Int()
     limit = graphene.Int()
+
+
+class TargetingFormGQLType(DjangoObjectType):
+    uuid = graphene.String(source='uuid')
+    uploaded_by = graphene.String()
+    can_delete = graphene.Boolean()
+
+    def resolve_uploaded_by(self, info):
+        return uploader_name(self)
+
+    def resolve_can_delete(self, info):
+        return can_delete(info.context.user, self)
+
+    class Meta:
+        model = TargetingForm
+        interfaces = (graphene.relay.Node,)
+        fields = ('id', 'location', 'form_type', 'file_name', 'size', 'note', 'date_created')
+        filter_fields = {
+            "form_type": ["exact"],
+            "date_created": ["gte", "lte"],
+        }
+        connection_class = ExtendedConnection
+
+    @classmethod
+    def get_queryset(cls, queryset, info):
+        user = info.context.user
+        if not _have_permissions(user, IndividualConfig.gql_targeting_form_search_perms):
+            return queryset.none()
+        return TargetingForm.get_queryset(queryset, user).filter(is_deleted=False)

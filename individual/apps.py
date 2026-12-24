@@ -22,6 +22,10 @@ DEFAULT_CONFIG = {
     "gql_pmt_rerun_perms": ["180005"],
     "gql_pmt_formula_search_perms": ["180006"],
     "gql_pmt_formula_update_perms": ["180007"],
+    "gql_targeting_form_search_perms": ["180008"],
+    "gql_targeting_form_upload_perms": ["180009"],
+    "gql_targeting_form_delete_perms": ["180010"],
+    "targeting_form_max_mb": 20,
     "check_individual_update": True,
     "check_individual_delete": True,
     "check_group_individual_update": True,
@@ -84,6 +88,10 @@ class IndividualConfig(AppConfig):
     gql_pmt_rerun_perms = None
     gql_pmt_formula_search_perms = None
     gql_pmt_formula_update_perms = None
+    gql_targeting_form_search_perms = None
+    gql_targeting_form_upload_perms = None
+    gql_targeting_form_delete_perms = None
+    targeting_form_max_mb = None
     check_individual_update = None
     check_individual_delete = None
     check_group_individual_update = None
