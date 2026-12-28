@@ -5,7 +5,6 @@ from django.db.models import Q
 from django.db.models.fields.json import KeyTextTransform
 from django.contrib.auth.models import AnonymousUser
 from graphene_django import DjangoObjectType
-import graphene_django_optimizer as gql_optimizer
 
 from core import prefix_filterset, ExtendedConnection
 from core.gql_queries import UserGQLType
@@ -359,10 +358,7 @@ class IndividualHistoryGQLType(DjangoObjectType):
 
     @classmethod
     def get_queryset(cls, queryset, info):
-        accessible_individual_query = Individual.get_queryset(None, info.context.user)
-        accessible_individuals = gql_optimizer.query(accessible_individual_query, info)
-        accessible_uuids = set(accessible_individuals.values_list('uuid', flat=True))
-        return queryset.filter(id__in=accessible_uuids)
+        return queryset.filter(id__in=Individual.get_queryset(None, info.context.user).values('pk'))
 
 
 class IndividualDataSourceUploadGQLType(DjangoObjectType):
@@ -500,10 +496,7 @@ class GroupHistoryGQLType(DjangoObjectType):
 
     @classmethod
     def get_queryset(cls, queryset, info):
-        accessible_group_query = Group.get_queryset(None, info.context.user)
-        accessible_groups = gql_optimizer.query(accessible_group_query, info)
-        accessible_uuids = set(accessible_groups.values_list('uuid', flat=True))
-        return queryset.filter(id__in=accessible_uuids)
+        return queryset.filter(id__in=Group.get_queryset(None, info.context.user).values('pk'))
 
 
 class GroupIndividualGQLType(DjangoObjectType):
@@ -556,10 +549,7 @@ class GroupIndividualHistoryGQLType(DjangoObjectType):
 
     @classmethod
     def get_queryset(cls, queryset, info):
-        accessible_group_query = Group.get_queryset(None, info.context.user)
-        accessible_groups = gql_optimizer.query(accessible_group_query, info)
-        accessible_uuids = set(accessible_groups.values_list('uuid', flat=True))
-        return queryset.filter(group__id__in=accessible_uuids)
+        return queryset.filter(group_id__in=Group.get_queryset(None, info.context.user).values('pk'))
 
 
 class IndividualDataUploadQGLType(DjangoObjectType, JsonExtMixin):

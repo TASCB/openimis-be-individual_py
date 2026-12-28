@@ -481,6 +481,24 @@ class IndividualGQLQueryTest(IndividualGQLTestCase):
         self.assertTrue(str(self.individual_no_loc.uuid) in individual_uuids)
         self.assertTrue(str(self.individual_no_loc_no_group.uuid) in individual_uuids)
 
+    def test_individual_in_two_households_is_listed_once(self):
+        member, _, _ = create_group_with_individual(
+            self.admin_user.username,
+            group_override={'location': self.village_a},
+            individual_override={'location': self.village_a},
+        )
+        second_household = create_group(self.admin_user.username, {'location': self.village_a})
+        add_individual_to_group(self.admin_user.username, member, second_household, is_head=False)
+
+        response = self.query(
+            f'''query {{ individual(id: "{member.id}") {{ totalCount edges {{ node {{ uuid }} }} }} }}''',
+            headers={"HTTP_AUTHORIZATION": f"Bearer {self.dist_a_user_token}"}
+        )
+        self.assertResponseNoErrors(response)
+        individual_data = json.loads(response.content)['data']['individual']
+        self.assertEqual(individual_data['totalCount'], 1)
+        self.assertEqual(len(individual_data['edges']), 1)
+
     def test_individual_query_filter_by_location(self):
         date_created = str(self.individual_a.date_created).replace(' ', 'T')
         query_str = f'''query {{

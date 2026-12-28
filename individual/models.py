@@ -72,19 +72,19 @@ class Individual(HistoryModel):
             return queryset.filter(id=-1)
 
         if not user.is_imis_admin:
-            user_districts_match_individual = LocationManager().build_user_location_filter_query(
-                user._u
-            )
-            individual_has_group = models.Q(("groupindividuals__group__isnull", False))
-            user_districts_match_individual_group = LocationManager().build_user_location_filter_query(
-                user._u,
-                prefix='groupindividuals__group__location'
+            user_locations = Location.objects.filter(
+                LocationManager().build_user_location_filter_query(user._u, prefix='pk')
+            ).values('pk')
+            in_group_of_user_districts = models.Exists(
+                GroupIndividual.objects.filter(
+                    LocationManager().build_user_location_filter_query(user._u, prefix='group__location'),
+                    individual_id=models.OuterRef('pk'),
+                )
             )
             return queryset.filter(
-                models.Q(
-                    user_districts_match_individual
-                    | (individual_has_group & user_districts_match_individual_group)
-                )
+                models.Q(location__isnull=True)
+                | models.Q(location_id__in=user_locations)
+                | models.Q(in_group_of_user_districts)
             )
 
         return queryset
