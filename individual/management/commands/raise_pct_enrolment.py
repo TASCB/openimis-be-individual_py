@@ -49,12 +49,12 @@ class Command(BaseCommand):
     def _describe(result):
         if result.get("dry_run") and result.get("households"):
             return f"{result['households']} new households"
-        if result.get("added"):
-            return f"{result['added']} added to open task {result['task_id']} (now {result['households']})"
         if result.get("data"):
             return f"new task {result['data'].get('id')} for {result['data']['json_ext']['households']} households"
-        if result.get("existing"):
-            return f"nothing new; open task {result['task_id']}"
         if "enrolments_created" in result:
             return f"enrolled directly: {result['enrolments_created']}"
+        if result.get("added"):
+            return f"{result['added']} added to open task {result['task_id']} (now {result['households']})"
+        if result.get("existing"):
+            return f"nothing new; open task {result['task_id']}"
         return None

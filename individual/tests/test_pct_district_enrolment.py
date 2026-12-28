@@ -1,5 +1,7 @@
+from io import StringIO
 from unittest.mock import patch
 
+from django.core.management import call_command
 from django.test import TestCase
 
 from core.test_helpers import LogInHelper
@@ -95,6 +97,21 @@ class PctDistrictEnrolmentTest(TestCase):
         with patch(CANDIDATES, return_value=self._groups(households)):
             result = PctEnrolmentService(self.user).raise_for_district("993")
         self.assertEqual(result["added"], 2)
+
+    def test_command_reports_new_tasks_joined_tasks_and_direct_enrolment(self, _):
+        def run():
+            out = StringIO()
+            call_command("raise_pct_enrolment", district=["991"], username=self.user.username, stdout=out)
+            return out.getvalue()
+
+        with patch(CANDIDATES, return_value=self._groups([self._household("PCTC-1")])):
+            self.assertIn("for 1 households", run())
+        joined = {"success": True, "task_id": "T1", "added": 1, "households": 3}
+        with patch.object(PctEnrolmentService, "raise_for_district", return_value=joined):
+            self.assertIn("1 added to open task T1 (now 3)", run())
+        direct = {"success": True, "enrolments_created": 4, "added": 4}
+        with patch.object(PctEnrolmentService, "raise_for_district", return_value=direct):
+            self.assertIn("enrolled directly: 4", run())
 
 
 @patch("individual.pct_enrolment.pct_programme_exists", return_value=True)
