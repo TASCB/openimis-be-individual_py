@@ -15,6 +15,8 @@ from location.models import Location, LocationManager
 
 _group_aggregate_state = threading.local()
 
+DEFAULT_PMT_CUTOFF = 10.926
+
 
 def group_aggregates_suppressed():
     return getattr(_group_aggregate_state, "suppressed", False)
@@ -283,9 +285,9 @@ class PmtConfig(HistoryModel):
     )
 
     pmt_cutoff = models.DecimalField(
-        max_digits=5,
-        decimal_places=2,
-        default=11.01,
+        max_digits=6,
+        decimal_places=3,
+        default=DEFAULT_PMT_CUTOFF,
         help_text="PMT score cutoff for POOR classification (0-50). Score <= cutoff = POOR"
     )
 
@@ -361,8 +363,8 @@ class PmtEnrollment(HistoryModel):
     )
 
     pmt_score = models.DecimalField(
-        max_digits=5,
-        decimal_places=2,
+        max_digits=6,
+        decimal_places=3,
         help_text="PMT score at time of enrollment"
     )
 
@@ -522,27 +524,11 @@ class PmtRunProgress(models.Model):
 # ---------------------------------------------------------------------------
 class PmtGlobalFormula(HistoryModel):
     """
-    Single, system-wide PMT scoring formula. Holds the regression coefficients
-    and the POOR/NON_POOR cutoff that were previously hard-coded in
-    ``api_etl.workflows.pmt``.
+    Single, system-wide PMT scoring formula; one active row, edited through maker-checker.
+    The default is ``api_etl.workflows.pmt.PSSN3_FORMULA``.
 
-    Exactly one active row is expected (``get_active``). Edits go through the
-    tasks_management maker-checker flow (see ``PmtGlobalFormulaService``), so a
-    proposed change only becomes effective once a second user approves it.
-
-    The whole formula is stored in a single JSON column (``formula``) rather than
-    typed float columns on purpose: core's ``pre_save`` validator resets any
-    *falsy* field value back to its default, which would silently revert a
-    coefficient legitimately edited to ``0``. Nested JSON values are not touched.
-
-        formula = {
-            "cutoff": 11.01,                # POOR if score <= cutoff
-            "intercept": 11.688,
-            "household_size_coef": -0.10,
-            "working_age_coef": -0.043,     # per member aged 15-64
-            "urban_coef": 0.0,
-            "assets": {"9": 0.25, "5": 0.179, ...},  # asset code -> coefficient
-        }
+    Kept in one JSON column because core's ``pre_save`` resets falsy field values to
+    their default, which would revert a coefficient set to 0.
     """
     USE_CACHE = False
 
@@ -574,31 +560,7 @@ class PmtGlobalFormula(HistoryModel):
         return cls.objects.filter(is_active=True, is_deleted=False).order_by("-date_updated").first()
 
     def as_coeffs(self) -> dict:
-        """
-        Merge the stored formula over the engine defaults and normalize, so the
-        result is always a complete coefficient dict for compute_household_pmt_score.
-        """
-        # Lazy import keeps api_etl an optional dependency and avoids load-order cycles.
-        try:
-            from api_etl.workflows.pmt import DEFAULT_COEFFS
-            coeffs = dict(DEFAULT_COEFFS)
-        except Exception:
-            coeffs = {}
-        stored = self.formula if isinstance(self.formula, dict) else {}
-        for key in ("cutoff", "intercept", "household_size_coef", "working_age_coef", "urban_coef"):
-            if stored.get(key) is not None:
-                try:
-                    coeffs[key] = float(stored[key])
-                except (TypeError, ValueError):
-                    pass
-        assets = {}
-        for code, coef in (stored.get("assets") or coeffs.get("assets") or {}).items():
-            try:
-                assets[str(code)] = float(coef)
-            except (TypeError, ValueError):
-                continue
-        coeffs["assets"] = assets
-        return coeffs
+        return dict(self.formula or {})
 
     @classmethod
     def get_queryset(cls, queryset, user):

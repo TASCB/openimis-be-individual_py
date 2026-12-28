@@ -11,8 +11,6 @@ from tasks_management.models import Task
 class PmtGlobalFormulaValidation(BaseModelValidation):
     OBJECT_TYPE = PmtGlobalFormula
 
-    _NUMERIC_KEYS = ("intercept", "household_size_coef", "working_age_coef", "urban_coef")
-
     @classmethod
     def _validate_formula(cls, **data):
         errors = []
@@ -33,24 +31,53 @@ class PmtGlobalFormulaValidation(BaseModelValidation):
             except (TypeError, ValueError):
                 errors += [_("individual.validation.pmt_formula.cutoff_not_numeric")]
 
-        for key in cls._NUMERIC_KEYS:
-            value = formula.get(key)
-            if value is None:
-                continue
-            try:
-                float(value)
-            except (TypeError, ValueError):
-                errors += [_("individual.validation.pmt_formula.coef_not_numeric") % {"key": key}]
+        return errors + cls._validate_model(formula)
 
-        assets = formula.get("assets") or {}
-        if not isinstance(assets, dict):
-            errors += [_("individual.validation.pmt_formula.assets_not_an_object")]
-        else:
-            for code, coef in assets.items():
-                try:
-                    float(coef)
-                except (TypeError, ValueError):
-                    errors += [_("individual.validation.pmt_formula.asset_coef_not_numeric") % {"code": code}]
+    @staticmethod
+    def _number(value):
+        try:
+            float(value)
+            return True
+        except (TypeError, ValueError):
+            return False
+
+    @classmethod
+    def _validate_model(cls, formula):
+        errors = []
+        size = formula.get("size") or {}
+        crowding = formula.get("crowding") or {}
+        anchors = formula.get("score_1_100") or {}
+        numbers = {
+            "intercept": formula.get("intercept"),
+            "size.coef": size.get("coef"),
+            "crowding.coef": crowding.get("coef"),
+            "score_1_100.low": anchors.get("low"),
+            "score_1_100.high": anchors.get("high"),
+        }
+        for key, value in numbers.items():
+            if not cls._number(value):
+                errors += [_("individual.validation.pmt_formula.coef_not_numeric") % {"key": key}]
+        if not errors and float(anchors["low"]) >= float(anchors["high"]):
+            errors += [_("individual.validation.pmt_formula.score_anchors_order")]
+        if not crowding.get("rooms_field"):
+            errors += [_("individual.validation.pmt_formula.rooms_field_required")]
+        bands = size.get("scale") or []
+        if not bands or any(
+            not isinstance(b, (list, tuple)) or len(b) != 4 or not all(cls._number(x) for x in b) for b in bands
+        ):
+            errors += [_("individual.validation.pmt_formula.scale_invalid")]
+        keys = []
+        for spec in formula.get("indicators") or []:
+            key = (spec or {}).get("key")
+            keys.append(key)
+            if not key or not spec.get("field") or not spec.get("codes"):
+                errors += [_("individual.validation.pmt_formula.indicator_incomplete") % {"key": key or "-"}]
+            elif not cls._number(spec.get("coef")):
+                errors += [_("individual.validation.pmt_formula.coef_not_numeric") % {"key": key}]
+        if not keys:
+            errors += [_("individual.validation.pmt_formula.indicators_required")]
+        if len(set(keys)) != len(keys):
+            errors += [_("individual.validation.pmt_formula.indicator_duplicate")]
         return errors
 
     @classmethod

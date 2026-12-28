@@ -699,7 +699,7 @@ class RerunPmtMutation(OpenIMISMutation):
                 raise PermissionDenied(_("unauthorized"))
 
             region_code = input_data.get("region_code")
-            pmt_cutoff = input_data.get("pmt_cutoff", 11.01)
+            pmt_cutoff = input_data["pmt_cutoff"]
 
             # Generate a mutation_id for progress tracking
             mutation_id = str(uuid.uuid4())
@@ -805,7 +805,7 @@ class AdjustPmtCutoffMutation(OpenIMISMutation):
                 raise PermissionDenied(_("unauthorized"))
 
             region_code = input_data.get("region_code")
-            pmt_cutoff = input_data.get("pmt_cutoff", 11.01)
+            pmt_cutoff = input_data["pmt_cutoff"]
             mutation_id = str(uuid.uuid4())
 
             from individual.tasks import adjust_pmt_cutoff_task

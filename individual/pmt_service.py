@@ -12,6 +12,7 @@ This service handles:
 - Managing PMT Enrollment with auto-enrollment workflow
 """
 
+import copy
 import json
 import logging
 import time
@@ -26,7 +27,7 @@ from django.utils import timezone
 from core.services import BaseService
 from core.signals import register_service_signal
 from individual.apps import IndividualConfig
-from individual.models import Individual, Group, GroupIndividual, PmtConfig, PmtEnrollment, PmtGlobalFormula
+from individual.models import DEFAULT_PMT_CUTOFF, Individual, Group, GroupIndividual, PmtConfig, PmtEnrollment, PmtGlobalFormula
 from individual.gql_queries import filter_by_pmt_class, non_consented_household_q
 from individual.validation import PmtGlobalFormulaValidation
 from location.models import LocationManager
@@ -70,15 +71,19 @@ class PmtService(BaseService):
         Initialize PMT functions from api_etl.
         Gracefully handles if api_etl is not available.
 
-        Note: We import compute_household_pmt_score (reusable algorithm),
+        Note: We import household_result (reusable algorithm),
         but NOT classify_pmt, because api_etl's classify_pmt uses global config cutoff,
         while our rerun feature needs dynamic cutoff as parameter.
         So we implement _classify_pmt locally.
         """
         try:
-            from api_etl.workflows.pmt import compute_household_pmt_score, get_active_coeffs
-            self.compute_household_pmt_score = compute_household_pmt_score
+            from api_etl.workflows.pmt import (
+                answers_fit_formula, get_active_coeffs, household_result, pmt_result_fields,
+            )
+            self.answers_fit_formula = answers_fit_formula
             self.get_active_coeffs = get_active_coeffs
+            self.household_result = household_result
+            self.pmt_result_fields = pmt_result_fields
             self.pmt_available = True
         except ImportError as e:
             logger.warning(f"api_etl module not available for PMT calculation: {e}")
@@ -639,7 +644,7 @@ class PmtService(BaseService):
         return {"cutoff": cutoff, "poor": counts["poor"], "non_poor": counts["non_poor"]}
 
     @transaction.atomic()
-    def rerun_pmt(self, district_code, region_code=None, pmt_cutoff=11.01, mutation_id=None):
+    def rerun_pmt(self, district_code, region_code=None, pmt_cutoff=None, mutation_id=None):
         """
         Rerun PMT for all households in a district/region with a new cutoff.
         Updates both Individual and Group json_ext with new PMT scores and classifications.
@@ -650,7 +655,7 @@ class PmtService(BaseService):
         Args:
             district_code: Required - District code
             region_code: Optional - Region code (for validation)
-            pmt_cutoff: New PMT cutoff threshold (default 11.01)
+            pmt_cutoff: New PMT cutoff threshold (default: the active formula's)
             mutation_id: Optional - Mutation ID for progress tracking
 
         Returns:
@@ -696,6 +701,11 @@ class PmtService(BaseService):
                     "updated_individuals": 0,
                     "updated_groups": 0,
                 }
+
+            # Resolve the active formula once for the whole rerun (avoids a query per household).
+            active_coeffs = self.get_active_coeffs()
+            if pmt_cutoff is None:
+                pmt_cutoff = active_coeffs.get("cutoff")
 
             # Convert cutoff to float
             try:
@@ -750,8 +760,7 @@ class PmtService(BaseService):
             updated_groups_count = 0
             errors = []
 
-            # Resolve the active formula once for the whole rerun (avoids a query per household).
-            active_coeffs = self.get_active_coeffs()
+            skipped_groups_count = 0
 
             for idx, group in enumerate(groups_list):
                 try:
@@ -769,17 +778,24 @@ class PmtService(BaseService):
                         continue
 
                     head.json_ext = head.json_ext or {}
+                    if not self.answers_fit_formula(head.json_ext, active_coeffs):
+                        skipped_groups_count += 1
+                        continue
                     hh_data = {**head.json_ext, "household_size": len(members)}
 
-                    # Prepare members list with dob
-                    members_data = [{"dob": m.dob} for m in members]
+                    members_data = [
+                        {
+                            "dob": gi.individual.dob,
+                            "json_ext": gi.individual.json_ext or {},
+                            "is_head": gi.role == GroupIndividual.Role.HEAD,
+                        }
+                        for gi in group_individuals
+                    ]
+                    result = self.household_result(hh_data, members_data, active_coeffs)
+                    new_pmt_score = result["score"]
+                    extra = self.pmt_result_fields(result)
 
-                    # REUSE: Call PMT score calculation from api_etl module
-                    new_pmt_score = self.compute_household_pmt_score(hh_data, members_data, active_coeffs)
-
-                    # Sanity check: PMT scores should typically be between 5-15
-                    # (Outside this range might indicate data quality issues)
-                    if new_pmt_score < 5 or new_pmt_score > 15:
+                    if new_pmt_score is not None and (new_pmt_score < 5 or new_pmt_score > 15):
                         logger.warning(
                             f"Unusual PMT score for group {group.code}: {new_pmt_score} "
                             f"(typical range 5-15). Verify household data quality."
@@ -790,8 +806,8 @@ class PmtService(BaseService):
 
                     # Update HEAD individual with new PMT
                     head.json_ext["pmt_score"] = new_pmt_score
-                    if new_pmt_class:
-                        head.json_ext["pmt_class"] = new_pmt_class
+                    head.json_ext.update(extra)
+                    head.json_ext["pmt_class"] = new_pmt_class
                     self._annotate_pmt_audit_metadata(
                         head.json_ext,
                         operation="RERUN",
@@ -812,8 +828,8 @@ class PmtService(BaseService):
                             continue
                         member.json_ext = member.json_ext or {}
                         member.json_ext["pmt_score"] = new_pmt_score
-                        if new_pmt_class:
-                            member.json_ext["pmt_class"] = new_pmt_class
+                        member.json_ext.update(extra)
+                        member.json_ext["pmt_class"] = new_pmt_class
                         self._annotate_pmt_audit_metadata(
                             member.json_ext,
                             operation="RERUN",
@@ -831,8 +847,8 @@ class PmtService(BaseService):
                     # Update group with household-level PMT (mirrors HEAD's PMT)
                     group.json_ext = group.json_ext or {}
                     group.json_ext["pmt_score_household"] = new_pmt_score
-                    if new_pmt_class:
-                        group.json_ext["pmt_class_household"] = new_pmt_class
+                    group.json_ext.update(extra)
+                    group.json_ext["pmt_class_household"] = new_pmt_class
 
                     # Store the cutoff actually used for this rerun (so audit summary can display it)
                     self._remember_previous_cutoff(group.json_ext, pmt_cutoff)
@@ -902,7 +918,7 @@ class PmtService(BaseService):
 
             elapsed = time.time() - start_time
             logger.info(
-                f"PMT rerun completed: {updated_groups_count} groups, "
+                f"PMT rerun completed: {updated_groups_count} groups, {skipped_groups_count} without PSSN III answers, "
                 f"{updated_individuals_count} individuals processed in {elapsed:.2f}s"
             )
 
@@ -911,6 +927,7 @@ class PmtService(BaseService):
                 "errors": errors,
                 "updated_individuals": updated_individuals_count,
                 "updated_groups": updated_groups_count,
+                "skipped_groups": skipped_groups_count,
                 "district_code": district_code,
             }
 
@@ -924,7 +941,7 @@ class PmtService(BaseService):
             }
 
     @transaction.atomic()
-    def adjust_pmt_cutoff(self, district_code, region_code=None, pmt_cutoff=11.01, mutation_id=None):
+    def adjust_pmt_cutoff(self, district_code, region_code=None, pmt_cutoff=DEFAULT_PMT_CUTOFF, mutation_id=None):
         """
         Reclassify households and members using an updated cutoff while reusing the
         stored household PMT score instead of recalculating it from survey data.
@@ -1618,7 +1635,7 @@ class PmtConfigService(BaseService):
             from location.models import Location
 
             location_id = data.get('location_id')
-            pmt_cutoff = data.get('pmt_cutoff', 11.01)
+            pmt_cutoff = data.get('pmt_cutoff', DEFAULT_PMT_CUTOFF)
             is_active = data.get('is_active', True)
             json_ext = data.get('json_ext', {})
 
@@ -1852,16 +1869,10 @@ class PmtGlobalFormulaService(BaseService, UpdateCheckerLogicServiceMixin):
             return active
 
         try:
-            from api_etl.workflows.pmt import DEFAULT_COEFFS
-            defaults = DEFAULT_COEFFS
-        except Exception:
-            defaults = {}
-
-        formula = {
-            key: defaults.get(key)
-            for key in ("cutoff", "intercept", "household_size_coef", "working_age_coef", "urban_coef")
-        }
-        formula["assets"] = dict(defaults.get("assets") or {})
+            from api_etl.workflows.pmt import PSSN3_FORMULA
+            formula = copy.deepcopy(PSSN3_FORMULA)
+        except ImportError:
+            formula = {}
 
         obj = PmtGlobalFormula(is_active=True, formula=formula)
         obj.save(user=self.user)

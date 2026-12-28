@@ -982,7 +982,7 @@ class Query(ExportableQueryMixin, graphene.ObjectType):
             limit=result.get('limit', 10),
         )
 
-    def resolve_pmt_enrollment_list(self, info, district_code=None, pmt_cutoff=11.01,
+    def resolve_pmt_enrollment_list(self, info, district_code=None, pmt_cutoff=None,
                                     region_code=None, offset=0, limit=20,
                                     search_text=None, pmt_class=None, **kwargs):
         from individual.pmt_service import PmtService

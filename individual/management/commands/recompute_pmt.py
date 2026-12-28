@@ -31,7 +31,7 @@ class Command(BaseCommand):
         parser.add_argument("--dry-run", action="store_true")
 
     def handle(self, *args, **options):
-        from api_etl.workflows.pmt import compute_household_pmt_score, get_active_coeffs, survey_answers
+        from api_etl.workflows.pmt import answers_fit_formula, get_active_coeffs, household_result
         from core.models import User
         from location.models import Location
 
@@ -50,7 +50,7 @@ class Command(BaseCommand):
 
         totals = Counter()
         for code in districts:
-            result = self._district(code, coeffs, cutoff, user, options, compute_household_pmt_score, survey_answers)
+            result = self._district(code, coeffs, cutoff, user, options, household_result, answers_fit_formula)
             if options["raise_pct_tasks"] and not options["dry_run"]:
                 from individual.pct_enrolment import PctEnrolmentService
 
@@ -61,7 +61,8 @@ class Command(BaseCommand):
             self.stdout.write(f"{code}: {dict(result)}")
         self.stdout.write(self.style.SUCCESS(f"Total: {dict(totals)}"))
 
-    def _district(self, code, coeffs, cutoff, user, options, compute, answers):
+    def _district(self, code, coeffs, cutoff, user, options, compute, answers_fit):
+        from api_etl.workflows.pmt import pmt_result_fields
         from individual.models import Group, GroupIndividual, PmtRunProgress
         from individual.pmt_service import PmtService
 
@@ -91,7 +92,9 @@ class Command(BaseCommand):
             for group_id, role, json_ext, dob in GroupIndividual.objects.filter(
                 group_id__in=batch, is_deleted=False, individual__is_deleted=False,
             ).values_list("group_id", "role", "individual__json_ext", "individual__dob"):
-                members[group_id].append({"dob": dob})
+                members[group_id].append(
+                    {"dob": dob, "json_ext": json_ext or {}, "is_head": role == GroupIndividual.Role.HEAD}
+                )
                 if role == GroupIndividual.Role.HEAD:
                     heads[group_id] = json_ext or {}
 
@@ -100,17 +103,21 @@ class Command(BaseCommand):
                 if group_id not in heads:
                     result["no_head"] += 1
                     continue
-                if not answers(heads[group_id]):
-                    result["no_survey_answers"] += 1
+                if not answers_fit(heads[group_id], coeffs):
+                    result["no_pssn3_answers"] += 1
                     continue
-                score = compute({**heads[group_id], "household_size": len(members[group_id])}, members[group_id], coeffs)
+                scored = compute({**heads[group_id], "household_size": len(members[group_id])}, members[group_id], coeffs)
+                score = scored["score"]
+                extra = pmt_result_fields(scored)
                 pmt_class = PmtService._classify_pmt(score, cutoff)
-                result[pmt_class] += 1
+                result[pmt_class or "INCOMPLETE"] += 1
                 ids.append(str(group_id))
                 group_patches.append(json.dumps(
-                    {**audit, "pmt_score_household": score, "pmt_class_household": pmt_class}
+                    {**audit, **extra, "pmt_score_household": score, "pmt_class_household": pmt_class}, default=str
                 ))
-                member_patches.append(json.dumps({**audit, "pmt_score": score, "pmt_class": pmt_class}))
+                member_patches.append(json.dumps(
+                    {**audit, **extra, "pmt_score": score, "pmt_class": pmt_class}, default=str
+                ))
 
             if ids and not options["dry_run"]:
                 with transaction.atomic(), connection.cursor() as cursor:
