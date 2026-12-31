@@ -26,6 +26,14 @@ DEFAULT_CONFIG = {
     "gql_targeting_form_upload_perms": ["180009"],
     "gql_targeting_form_delete_perms": ["180010"],
     "targeting_form_max_mb": 20,
+    "gql_registry_report_perms": ["180011"],
+    # First age of each group in the registry reports; the last group is open.
+    "registry_report_age_groups": [0, 5, 15, 36, 60],
+    "registry_report_school_ages": [5, 17],
+    "registry_report_adult_age": 18,
+    # Reports slower than this are cached.
+    "registry_report_slow_seconds": 2,
+    "registry_report_keep_seconds": 600,
     "check_individual_update": True,
     "check_individual_delete": True,
     "check_group_individual_update": True,
@@ -92,6 +100,12 @@ class IndividualConfig(AppConfig):
     gql_targeting_form_upload_perms = None
     gql_targeting_form_delete_perms = None
     targeting_form_max_mb = None
+    gql_registry_report_perms = None
+    registry_report_age_groups = None
+    registry_report_school_ages = None
+    registry_report_adult_age = None
+    registry_report_slow_seconds = None
+    registry_report_keep_seconds = None
     check_individual_update = None
     check_individual_delete = None
     check_group_individual_update = None

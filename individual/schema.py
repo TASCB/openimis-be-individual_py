@@ -91,6 +91,7 @@ from individual.models import (
     PmtConfig,
     PmtEnrollment,
 )
+from individual.registry_reports import area_report, area_report_csv
 from individual.targeting_forms import visible_targeting_forms
 from location.apps import LocationConfig
 
@@ -319,6 +320,12 @@ class Query(ExportableQueryMixin, graphene.ObjectType):
         orderBy=graphene.List(of_type=graphene.String),
         parent_location=graphene.String(),
         parent_location_level=graphene.Int(),
+    )
+
+    registry_area_report = graphene.Field(
+        graphene.JSONString, kind=graphene.String(required=True), level=graphene.String(),
+        location_uuid=graphene.UUID(), status=graphene.String(), export=graphene.Boolean(),
+        description="Enrolled PCT households and members per region, PAA, ward or village; CSV with export",
     )
 
     pmt_global_formula = graphene.Field(
@@ -801,6 +808,13 @@ class Query(ExportableQueryMixin, graphene.ObjectType):
             )
 
         return gql_optimizer.query(query, info)
+
+    def resolve_registry_area_report(self, info, export=False, **filters):
+        user = info.context.user
+        Query._check_permissions(user, IndividualConfig.gql_registry_report_perms)
+        if export:
+            return {"csv": area_report_csv(user, **filters)}
+        return area_report(user, **filters)
 
     def resolve_targeting_form(self, info, **kwargs):
         user = info.context.user
